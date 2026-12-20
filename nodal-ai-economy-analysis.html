@@ -1662,28 +1662,9 @@ body::before{
       </div>
     </div>
 
-    <!-- Operator API Key -->
-    <div style="margin-bottom:18px;">
-      <div style="font-size:10px;font-weight:800;color:var(--muted2);text-transform:uppercase;letter-spacing:1.2px;margin-bottom:7px;">🤖 Anthropic API Key (Operator)</div>
-      <div style="font-size:10.5px;color:var(--muted2);margin-bottom:8px;line-height:1.6;">
-        Your platform key — powers all AI features for all subscribers. Get one at <span style="color:var(--blue);">console.anthropic.com</span>
-      </div>
-      <input type="password" id="anthropicKeyInput" placeholder="sk-ant-api03-..."
-        style="width:100%;background:var(--bg3);border:1px solid var(--border2);color:var(--text);padding:9px 12px;border-radius:8px;font-family:'Courier New',Courier,monospace;font-size:12px;outline:none;transition:border-color .2s;"
-        onfocus="this.style.borderColor='var(--blue)'" onblur="this.style.borderColor='var(--border2)'"
-        oninput="updateApiKeyStatus()">
-      <div id="apiKeyStatus" style="font-size:10px;margin-top:6px;color:var(--muted2);">❌ Not configured — AI features unavailable</div>
-    </div>
-
-    <!-- Access Code Manager -->
-    <div style="margin-bottom:18px;">
-      <div style="font-size:10px;font-weight:800;color:var(--muted2);text-transform:uppercase;letter-spacing:1.2px;margin-bottom:8px;">🔑 Access Code Manager</div>
-      <div style="font-size:11px;color:var(--muted2);margin-bottom:8px;">Generate codes to give subscribers. Format: <code style="color:var(--gold);">BASIC-XXXX</code> or <code style="color:var(--blue);">PREM-XXXX</code></div>
-      <div style="display:flex;gap:8px;margin-bottom:8px;">
-        <button class="hdr-btn hdr-btn-ghost" style="font-size:11px;padding:6px 12px;" onclick="lgGenCode('basic')">+ Generate Basic Code</button>
-        <button class="hdr-btn hdr-btn-primary" style="font-size:11px;padding:6px 12px;" onclick="lgGenCode('premium')">+ Generate Premium Code</button>
-      </div>
-      <div id="generatedCodeDisplay" style="font-size:12px;font-family:'Courier New',Courier,monospace;color:var(--green);min-height:18px;padding:0 2px;"></div>
+    <!-- AI key and access codes are now managed server-side (env vars + scripts/make-code.js) -->
+    <div style="margin-bottom:18px;font-size:11px;color:var(--muted2);line-height:1.6;">
+      🔐 The Anthropic key and subscriber access codes are managed on the server. See <code>PAYWALL.md</code> in the repo.
     </div>
 
     <!-- Live Data Status -->
@@ -1700,7 +1681,7 @@ body::before{
     </div>
 
     <div style="display:flex;gap:8px;">
-      <button class="hdr-btn hdr-btn-primary" style="flex:1;padding:10px;" onclick="saveSettings()">✓ Save Settings</button>
+      <button class="hdr-btn hdr-btn-primary" style="flex:1;padding:10px;" onclick="closeSettings()">✓ Close</button>
       <button class="hdr-btn hdr-btn-ghost" style="flex:1;padding:10px;" onclick="closeSettings()">Cancel</button>
     </div>
   </div>
@@ -2533,16 +2514,27 @@ const MD = {
 /* ══════════════════════════════════════════════════
    AI API CALLS (Claude via Anthropic API)
 ══════════════════════════════════════════════════ */
+// All AI calls go through the server (/api/ai), which holds the Anthropic key
+// and checks the signed session cookie + tier. Returns {text} or {error}.
+async function nodalAI(feature, system, messages, max_tokens){
+  try {
+    const res = await fetch('/api/ai',{
+      method:'POST', credentials:'same-origin',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({feature, system, messages, max_tokens})
+    });
+    const data = await res.json().catch(()=>({}));
+    if(!res.ok) return {error: data.error || 'AI request failed.'};
+    return {text: data.text || ''};
+  } catch(e){
+    return {error:'Unable to connect to AI. Check your connection.'};
+  }
+}
+
 async function callClaude(prompt, targetEl, systemMsg='') {
   const el = document.getElementById(targetEl);
   if(!el) return;
   el.innerHTML = `<div class="ai-loading"><span>🤖 Analyzing...</span><div class="ai-loading-bar"><div class="ai-loading-fill"></div></div></div>`;
-
-  const apiKey = localStorage.getItem('anthropicApiKey') || '';
-  if (!apiKey) {
-    el.innerHTML = `<span style="color:var(--gold)">⚙️ No API key configured. Click <strong style="color:var(--blue);cursor:pointer;" onclick="openSettings()">⚙️ Settings</strong> in the header to add your Anthropic API key and enable AI analysis.</span>`;
-    return;
-  }
 
   // Language instruction for AI responses
   const langNames = {
@@ -2558,7 +2550,6 @@ async function callClaude(prompt, targetEl, systemMsg='') {
     : '';
 
   const body = {
-    model:'claude-sonnet-4-6',
     max_tokens:1000,
     system: systemMsg || `You are NODAL AI — a professional financial market analyst specialized in macro economic analysis.
 Provide concise, actionable insights formatted in HTML using these classes:
@@ -2573,24 +2564,11 @@ Provide concise, actionable insights formatted in HTML using these classes:
     messages:[{role:'user',content:prompt}]
   };
 
-  try {
-    const res = await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{
-        'Content-Type':'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01'
-      },
-      body:JSON.stringify(body)
-    });
-    const data = await res.json();
-    if(data.content?.[0]?.text){
-      el.innerHTML = data.content[0].text;
-    } else {
-      el.innerHTML = `<span style="color:var(--muted2)">Analysis unavailable. ${data.error?.message||'Check your API key in ⚙️ Settings.'}</span>`;
-    }
-  } catch(e) {
-    el.innerHTML = `<span style="color:var(--muted2)">Unable to connect to AI. Check your connection and API key in ⚙️ Settings.</span>`;
+  const r = await nodalAI(targetEl, body.system, body.messages, body.max_tokens);
+  if(r.text){
+    el.innerHTML = r.text;
+  } else {
+    el.innerHTML = `<span style="color:var(--muted2)">Analysis unavailable. ${r.error||''}</span>`;
   }
 }
 
@@ -5715,42 +5693,11 @@ function annotateStaticTerms(lang){
 ══════════════════════════════════════════════════ */
 function openSettings(){
   const modal = document.getElementById('settingsModal');
-  if(modal){
-    modal.style.display = 'flex';
-    const key = localStorage.getItem('anthropicApiKey') || '';
-    const inp = document.getElementById('anthropicKeyInput');
-    if(inp) inp.value = key;
-    updateApiKeyStatus();
-  }
+  if(modal) modal.style.display = 'flex';
 }
 function closeSettings(){
   const modal = document.getElementById('settingsModal');
   if(modal) modal.style.display = 'none';
-}
-function saveSettings(){
-  const key = (document.getElementById('anthropicKeyInput')?.value||'').trim();
-  if(key){ localStorage.setItem('anthropicApiKey', key); showToast('✅ API key saved'); }
-  else { localStorage.removeItem('anthropicApiKey'); showToast('⚠️ API key cleared'); }
-  updateApiKeyStatus();
-  // Update settings button visual cue
-  const btn = document.getElementById('settingsBtn');
-  if(btn) btn.style.color = key ? 'var(--green)' : '';
-  closeSettings();
-}
-function updateApiKeyStatus(){
-  const key = (document.getElementById('anthropicKeyInput')?.value||'').trim() || localStorage.getItem('anthropicApiKey') || '';
-  const el = document.getElementById('apiKeyStatus');
-  if(!el) return;
-  if(key.startsWith('sk-ant-') && key.length > 20){
-    el.textContent = '✅ Valid key format — AI features enabled';
-    el.style.color = 'var(--green)';
-  } else if(key){
-    el.textContent = '⚠️ Key format may be incorrect (should start with sk-ant-)';
-    el.style.color = 'var(--gold)';
-  } else {
-    el.textContent = '❌ Not configured — AI features unavailable';
-    el.style.color = 'var(--muted2)';
-  }
 }
 function updateLiveDataStatus(source, ok){
   const el = document.getElementById('lds-'+source);
@@ -6832,13 +6779,6 @@ async function crisisQACallAI(userMsg){
   const btn = document.getElementById('crisisQASendBtn');
   if(btn) btn.disabled = true;
 
-  const apiKey = localStorage.getItem('anthropicApiKey')||'';
-  if(!apiKey){
-    crisisQAAddMsg('bot','⚙️ No API key configured. Click <strong style="color:var(--blue);cursor:pointer;" onclick="openSettings()">⚙️ Settings</strong> to add your Anthropic API key.');
-    if(btn) btn.disabled = false;
-    return;
-  }
-
   // Typing indicator
   const hist = document.getElementById('crisisQAHistory');
   const typing = document.createElement('div');
@@ -6848,21 +6788,15 @@ async function crisisQACallAI(userMsg){
 
   crisisQAHistory.push({role:'user', content:userMsg});
 
-  try {
-    const res = await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01'},
-      body:JSON.stringify({model:'claude-sonnet-4-6',max_tokens:500,system:CRISIS_QA_SYSTEM,messages:crisisQAHistory})
-    });
-    const data = await res.json();
-    typing.remove();
-    const reply = data.content?.[0]?.text || (data.error?.message ? `⚠️ ${data.error.message}` : '⚠️ No response.');
-    crisisQAHistory.push({role:'assistant',content:reply});
+  const r = await nodalAI('crisisQA', CRISIS_QA_SYSTEM, crisisQAHistory, 500);
+  typing.remove();
+  if(r.text){
+    crisisQAHistory.push({role:'assistant',content:r.text});
     if(crisisQAHistory.length>30) crisisQAHistory=crisisQAHistory.slice(-30);
-    crisisQAAddMsg('bot', reply.replace(/\n/g,'<br>'));
-  } catch(e){
-    typing.remove();
-    crisisQAAddMsg('bot','⚠️ Connection error. Check your network and API key.');
+    crisisQAAddMsg('bot', r.text.replace(/\n/g,'<br>'));
+  } else {
+    crisisQAHistory.pop();
+    crisisQAAddMsg('bot', `⚠️ ${r.error || 'No response.'}`);
   }
   if(btn) btn.disabled = false;
 }
@@ -7021,42 +6955,19 @@ async function csCallAI(userMsg){
   const send = document.getElementById('cs-send');
   if(send) send.disabled = true;
 
-  const apiKey = localStorage.getItem('anthropicApiKey') || '';
-  if(!apiKey){
-    csAddMsg('bot', '⚙️ No API key configured yet. Click <strong style="color:var(--blue);cursor:pointer;" onclick="openSettings()">⚙️ Settings</strong> in the header to add your Anthropic API key — it only takes a moment!');
-    if(send) send.disabled = false;
-    return;
-  }
-
   const typing = csShowTyping();
   csHistory.push({ role:'user', content: userMsg });
 
-  try {
-    const res = await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{
-        'Content-Type':'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version':'2023-06-01'
-      },
-      body: JSON.stringify({
-        model:'claude-sonnet-4-6',
-        max_tokens:400,
-        system: CS_SYSTEM,
-        messages: csHistory
-      })
-    });
-    const data = await res.json();
-    if(typing) typing.remove();
-
-    const reply = data.content?.[0]?.text || (data.error?.message ? `⚠️ ${data.error.message}` : '⚠️ No response received. Please try again.');
-    csHistory.push({ role:'assistant', content: reply });
+  const r = await nodalAI('support', CS_SYSTEM, csHistory, 400);
+  if(typing) typing.remove();
+  if(r.text){
+    csHistory.push({ role:'assistant', content: r.text });
     // Keep history to last 20 turns to avoid token limits
     if(csHistory.length > 40) csHistory = csHistory.slice(-40);
-    csAddMsg('bot', reply.replace(/\n/g,'<br>'));
-  } catch(e) {
-    if(typing) typing.remove();
-    csAddMsg('bot', '⚠️ Connection error. Check your network and try again.');
+    csAddMsg('bot', r.text.replace(/\n/g,'<br>'));
+  } else {
+    csHistory.pop();
+    csAddMsg('bot', `⚠️ ${r.error || 'No response received. Please try again.'}`);
   }
 
   if(send) send.disabled = false;
@@ -7066,24 +6977,22 @@ async function csCallAI(userMsg){
    SUBSCRIPTION / LOGIN SYSTEM
 ══════════════════════════════════════════════════ */
 
-// Access code validation rules:
-// Basic codes:   BASIC-XXXX or B-XXXX (any alphanumeric suffix)
-// Premium codes: PREM-XXXX  or P-XXXX
-// Admin/Demo:    handled separately in lgDemoLogin()
-// In production replace with a real backend token check.
+// Access codes and sessions are verified server-side (/api/login, /api/session).
+// The tier lives in a signed HttpOnly cookie; the page only mirrors it for display.
+window.NODAL_SESSION = null;
 
-function lgValidateCode(code) {
-  const c = code.trim().toUpperCase();
-  // Check stored valid codes in localStorage (admin-generated)
-  const stored = JSON.parse(localStorage.getItem('nodalValidCodes') || '{}');
-  if (stored[c]) return stored[c]; // 'basic' or 'premium'
-  // Pattern-based fallback
-  if (/^PREM-[A-Z0-9]{4,}$/i.test(c) || /^P-[A-Z0-9]{4,}$/i.test(c)) return 'premium';
-  if (/^BASIC-[A-Z0-9]{4,}$/i.test(c) || /^B-[A-Z0-9]{4,}$/i.test(c)) return 'basic';
-  return null;
+async function lgPostLogin(payload) {
+  const res = await fetch('/api/login', {
+    method:'POST', credentials:'same-origin',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(()=>({}));
+  if (!res.ok || !data.session) throw new Error(data.error || 'Sign-in failed. Please try again.');
+  return data.session;
 }
 
-function lgLogin() {
+async function lgLogin() {
   const email = (document.getElementById('lgEmail')?.value || '').trim();
   const code  = (document.getElementById('lgCode')?.value  || '').trim();
   const errEl = document.getElementById('lgError');
@@ -7095,56 +7004,54 @@ function lgLogin() {
 
   btn.disabled = true;
   btn.textContent = 'Verifying…';
-
-  // Simulate a brief verification delay
-  setTimeout(() => {
-    const tier = lgValidateCode(code);
-    if (!tier) {
-      errEl.textContent = 'Invalid access code. Check your email or contact support.';
-      btn.disabled = false;
-      btn.textContent = 'Enter Platform →';
-      return;
-    }
-    lgSetSession(email, tier);
-  }, 600);
-}
-
-function lgDemoLogin(tier) {
-  lgSetSession(tier === 'premium' ? 'demo@nodalai.com' : 'basic@nodalai.com', tier);
-}
-
-function lgSetSession(email, tier) {
-  localStorage.setItem('nodalMemberEmail', email);
-  localStorage.setItem('nodalMemberTier', tier);
-  // For demo tiers, stamp first-login time for 3-day expiry
-  if (email.endsWith('@nodalai.com')) {
-    if (!localStorage.getItem('nodalDemoTs')) {
-      localStorage.setItem('nodalDemoTs', Date.now().toString());
-    }
+  try {
+    lgSetSession(await lgPostLogin({ email, code }));
+  } catch (e) {
+    errEl.textContent = e.message;
   }
+  btn.disabled = false;
+  btn.textContent = 'Enter Platform →';
+}
+
+async function lgDemoLogin(tier) {
+  const errEl = document.getElementById('lgError');
+  try {
+    lgSetSession(await lgPostLogin({ demo: tier }));
+  } catch (e) {
+    if (errEl) errEl.textContent = e.message;
+  }
+}
+
+function lgSetSession(session) {
+  window.NODAL_SESSION = session;
+  const { email, tier } = session;
   document.getElementById('loginGate').classList.add('hidden');
   applyTier(tier);
-  // Update header badge
+  const label = (tier === 'premium' ? '⭐ Premium' : '🔹 Basic') + (session.demo ? ' Demo' : '');
   const badge = document.getElementById('hdrTierBadge');
   if (badge) {
     badge.style.display = 'inline-block';
     badge.className = `tier-badge ${tier}`;
-    badge.textContent = tier === 'premium' ? '⭐ Premium' : '🔹 Basic';
+    badge.textContent = label;
   }
-  // Update sidebar tier row
   const sbRow = document.getElementById('sbTierRow');
   const sbBadge = document.getElementById('sbTierBadge');
   if (sbRow) { sbRow.style.display = 'flex'; }
   if (sbBadge) {
     sbBadge.className = `tier-badge ${tier}`;
-    sbBadge.textContent = tier === 'premium' ? '⭐ Premium' : '🔹 Basic';
+    sbBadge.textContent = label;
   }
+  const settingsEmail = document.getElementById('settingsMemberEmail');
+  const settingsTier  = document.getElementById('settingsMemberTier');
+  if (settingsEmail) settingsEmail.textContent = email || '—';
+  if (settingsTier)  settingsTier.textContent  = tier  || '—';
+  if (typeof loadAISummary === 'function') loadAISummary();
 }
 
-function lgLogout() {
-  localStorage.removeItem('nodalMemberEmail');
-  localStorage.removeItem('nodalMemberTier');
-  localStorage.removeItem('nodalDemoTs');
+async function lgLogout() {
+  try { await fetch('/api/logout', { method:'POST', credentials:'same-origin' }); } catch (e) {}
+  // clean up keys left by the old client-side paywall
+  ['nodalMemberEmail','nodalMemberTier','nodalDemoTs','nodalValidCodes','anthropicApiKey'].forEach(k => localStorage.removeItem(k));
   location.reload();
 }
 
@@ -7153,18 +7060,6 @@ function lgTab(name) {
     document.getElementById('lgTab'+t.charAt(0).toUpperCase()+t.slice(1))?.classList.toggle('active', t===name);
     document.getElementById('lgSection'+t.charAt(0).toUpperCase()+t.slice(1))?.classList.toggle('active', t===name);
   });
-}
-
-function lgGenCode(tier) {
-  const suffix = Math.random().toString(36).substring(2,6).toUpperCase();
-  const prefix = tier === 'premium' ? 'PREM' : 'BASIC';
-  const code = `${prefix}-${suffix}`;
-  // Store it
-  const stored = JSON.parse(localStorage.getItem('nodalValidCodes') || '{}');
-  stored[code] = tier;
-  localStorage.setItem('nodalValidCodes', JSON.stringify(stored));
-  const el = document.getElementById('generatedCodeDisplay');
-  if (el) el.innerHTML = `✅ New ${tier} code: <strong>${code}</strong> — send to subscriber`;
 }
 
 // PREMIUM-ONLY features: which page IDs require premium
@@ -7192,7 +7087,7 @@ function applyTier(tier) {
 }
 
 function checkPremiumGate(pageId) {
-  const tier = localStorage.getItem('nodalMemberTier') || 'basic';
+  const tier = window.NODAL_SESSION?.tier || 'basic';
   if (tier === 'premium') return true;
   if (PREMIUM_PAGES.includes(pageId)) {
     showToast('⭐ This feature requires a Premium subscription ($59/mo)');
@@ -7209,51 +7104,17 @@ const _origGoPage = typeof goPage === 'function' ? goPage : null;
 ══════════════════════════════════════════════════ */
 window.addEventListener('DOMContentLoaded',()=>{
 
-  // ── Check existing session ──
-  const savedEmail = localStorage.getItem('nodalMemberEmail');
-  const savedTier  = localStorage.getItem('nodalMemberTier');
-  const demoTs     = parseInt(localStorage.getItem('nodalDemoTs') || '0', 10);
-  const isDemo     = savedEmail && savedEmail.endsWith('@nodalai.com');
-  const demoExpired = isDemo && demoTs && (Date.now() - demoTs) >= 3 * 86400000;
-
-  if (demoExpired) {
-    // Demo trial ended — clear session and show expired notice in login gate
-    localStorage.removeItem('nodalMemberEmail');
-    localStorage.removeItem('nodalMemberTier');
-    localStorage.removeItem('nodalDemoTs');
-    // Swap login card content to expired message
-    const card = document.querySelector('#loginGate .lg-card');
-    if (card) card.innerHTML = `
-      <div style="text-align:center;padding:32px 16px;">
-        <div style="font-size:42px;margin-bottom:12px;">⏳</div>
-        <div style="font-size:18px;font-weight:800;margin-bottom:8px;">Demo Trial Expired</div>
-        <div style="font-size:12px;color:var(--muted2);line-height:1.7;margin-bottom:20px;">
-          Your 3-day free trial has ended.<br>Subscribe to continue accessing NODAL AI.
-        </div>
-        <button class="lg-btn lg-btn-primary" onclick="location.reload()" style="font-size:12px;">Back to Login →</button>
-      </div>`;
-  } else if (savedEmail && savedTier) {
-    document.getElementById('loginGate').classList.add('hidden');
-    applyTier(savedTier);
-    const badge = document.getElementById('hdrTierBadge');
-    if (badge) {
-      badge.style.display = 'inline-block';
-      badge.className = `tier-badge ${savedTier}`;
-      badge.textContent = savedTier === 'premium' ? '⭐ Premium' : '🔹 Basic';
-    }
-    const sbRow = document.getElementById('sbTierRow');
-    const sbBadge = document.getElementById('sbTierBadge');
-    if (sbRow) sbRow.style.display = 'flex';
-    if (sbBadge) {
-      sbBadge.className = `tier-badge ${savedTier}`;
-      sbBadge.textContent = savedTier === 'premium' ? '⭐ Premium' : '🔹 Basic';
-    }
-  }
+  // ── Check existing session (server-verified cookie) ──
+  ['nodalMemberEmail','nodalMemberTier','nodalDemoTs','nodalValidCodes','anthropicApiKey'].forEach(k => localStorage.removeItem(k));
+  fetch('/api/session', { credentials:'same-origin' })
+    .then(r => r.ok ? r.json() : {})
+    .then(d => { if (d.session) lgSetSession(d.session); })
+    .catch(() => {});
 
   // ── Wire tier gate into goPage ──
   const _goPageOriginal = goPage;
   window.goPage = function(id) {
-    const tier = localStorage.getItem('nodalMemberTier') || '';
+    const tier = window.NODAL_SESSION?.tier || '';
     if (!tier) { document.getElementById('loginGate').classList.remove('hidden'); return; }
     if (PREMIUM_PAGES.includes(id) && tier !== 'premium') {
       showToast('⭐ Upgrade to Premium ($59/mo) to access this feature');
@@ -7261,12 +7122,6 @@ window.addEventListener('DOMContentLoaded',()=>{
     }
     _goPageOriginal(id);
   };
-
-  // ── Populate admin settings session info ──
-  const settingsEmail = document.getElementById('settingsMemberEmail');
-  const settingsTier  = document.getElementById('settingsMemberTier');
-  if (settingsEmail) settingsEmail.textContent = savedEmail || '—';
-  if (settingsTier)  settingsTier.textContent  = savedTier  || '—';
 
   // Update date
   const now = new Date();
@@ -7286,18 +7141,10 @@ window.addEventListener('DOMContentLoaded',()=>{
   if(langSelect) langSelect.value = savedLang;
   if(savedLang !== 'en') applyLanguage(savedLang);
 
-  // Update settings button visual if API key exists
-  const savedKey = localStorage.getItem('anthropicApiKey') || '';
-  const settingsBtn = document.getElementById('settingsBtn');
-  if(settingsBtn && savedKey.startsWith('sk-ant-') && savedKey.length > 20){
-    settingsBtn.style.color = 'var(--green)';
-  }
-
   // Update sidebar crisis priority widget
   updateSidebarCrisisWidget();
 
-  // Start AI analysis (will prompt for key if not configured)
-  loadAISummary();
+  // AI summary starts from lgSetSession() once the server confirms a session
 
   // Generate economic calendar from known 2025-2026 schedule (synchronous, no fetch needed)
   generateEcoCalendar();
